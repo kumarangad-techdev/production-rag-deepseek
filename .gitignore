@@ -221,3 +221,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# DocMind local artifacts
+data/uploads/*
+!data/uploads/.gitkeep
+data/qdrant/
+data/indexes/
+eval/results/*
+!eval/results/.gitkeep
+.cache/

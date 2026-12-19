@@ -1,0 +1,13 @@
+DocMind sample operations guide
+
+Local storage
+DocMind stores its local Qdrant index under the data/qdrant folder. The index contains vectors and chunk metadata so the application can associate a retrieved passage with its source document. The embedding model runs on the local machine and does not call an embedding API.
+
+Source locations
+PDF chunks keep a one-based page number. DOCX and TXT files do not define stable printed page numbers, so DocMind keeps paragraph or table-row locations for those file types. A citation should use the location that the source format can actually provide.
+
+Chunk profiles
+The small profile uses 600 characters with 90 characters of overlap. The medium profile uses 1,000 characters with 150 characters of overlap. The large profile uses 1,400 characters with 210 characters of overlap. These are starting points for measurement, not quality claims.
+
+Local privacy
+Document parsing, local embeddings, and Qdrant indexing happen on the developer machine. When a later generation phase sends a question and retrieved text to DeepSeek, the API request leaves the machine. Use public or dummy documents for that phase.
