@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from docmind.config import Settings
 from docmind.exceptions import GenerationError
@@ -102,6 +102,65 @@ class GeminiGenerator:
                 )
             raise GenerationError(message) from exc
 
+        return self._make_generated_answer(response)
+
+    def complete_stream(
+        self,
+        question: str,
+        chunks: Sequence[RetrievedChunk],
+        on_text: Callable[[str], None],
+    ) -> GeneratedAnswer:
+        """Generate and forward Gemini text deltas while retaining the final answer."""
+        messages = build_messages(question, chunks)
+        output: list[str] = []
+        final_response: Any | None = None
+        try:
+            events = self.client.interactions.create(
+                model=self.settings.gemini_model,
+                system_instruction=messages[0]["content"],
+                input=messages[1]["content"],
+                generation_config={
+                    "temperature": self.settings.gemini_temperature,
+                    "max_output_tokens": self.settings.gemini_max_output_tokens,
+                    "thinking_level": "low",
+                },
+                store=False,
+                stream=True,
+            )
+            for event in events:
+                event_type = getattr(event, "event_type", "")
+                delta = getattr(event, "delta", None)
+                text = getattr(delta, "text", None)
+                if event_type == "step.delta" and isinstance(text, str) and text:
+                    output.append(text)
+                    on_text(text)
+                if event_type in {"interaction.completed", "interaction.complete"}:
+                    final_response = getattr(event, "interaction", None) or getattr(event, "response", None)
+        except Exception as exc:
+            status_code = getattr(exc, "code", None)
+            if not isinstance(status_code, int):
+                status_code = getattr(exc, "status_code", None)
+            if status_code == 429:
+                message = "Gemini rate limit or quota reached; wait or check the project quota."
+            elif status_code is not None and status_code >= 500:
+                message = f"Gemini service returned HTTP {status_code}; retry later."
+            else:
+                message = f"Gemini streaming request failed ({type(exc).__name__}). Check model, quota, and network."
+            raise GenerationError(message) from exc
+
+        if final_response is None:
+            final_response = object()
+        generated = self._make_generated_answer(final_response)
+        if not generated.text:
+            generated = GeneratedAnswer(
+                text="".join(output).strip(),
+                model=generated.model,
+                prompt_tokens=generated.prompt_tokens,
+                completion_tokens=generated.completion_tokens,
+            )
+        return generated
+
+    def _make_generated_answer(self, response: Any) -> GeneratedAnswer:
         try:
             usage = getattr(response, "usage", None)
             prompt_tokens = int(getattr(usage, "total_input_tokens", 0) or 0)

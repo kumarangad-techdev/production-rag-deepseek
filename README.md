@@ -1,6 +1,6 @@
 # DocMind
 
-DocMind is a document Q&A project. This repository currently implements **Phase 1 and Phase 2**: PDF/DOCX/TXT parsing, recursive chunking, local embeddings, persistent Zilliz Cloud storage, vector-only retrieval, and grounded Gemini answers with inline citations. Hybrid search, reranking, memory, FastAPI, and Streamlit are later phases.
+DocMind is a document Q&A project with PDF/DOCX/TXT parsing, recursive chunking, local BGE-M3 embeddings, Zilliz Cloud hybrid search (dense vectors + BM25 with RRF), local cross-encoder reranking, and grounded Gemini answers with inline citations. Gemini responses stream to the terminal. A labelled RAGAS benchmark measures faithfulness, response relevancy, context precision, and context recall.
 
 ## Phase 1 setup (Windows PowerShell)
 
@@ -16,7 +16,7 @@ Copy-Item .env.example .env
 
 The first actual indexing run downloads the embedding model from Hugging Face. The default `BAAI/bge-m3` supports multilingual text and is larger/slower on CPU. For English-only documents and smaller local resource use, set `DOCMIND_EMBEDDING_MODEL=BAAI/bge-small-en-v1.5` in `.env`.
 
-The embedding model runs locally. Add the Zilliz Cloud endpoint and token to `.env` to store vectors and document chunks in the `rag_system` collection. Phase 2 also needs `GEMINI_API_KEY`; it sends the question and retrieved text to Google's Gemini API. Never commit credentials. The default generation model is `gemini-3.8-flash`.
+The BGE-M3 embedding model and cross-encoder reranker run locally. Add the Zilliz Cloud endpoint and token to `.env`; DocMind uses the `rag_system_hybrid` collection for dense and BM25 search. The project keeps the earlier `rag_system` collection untouched. Gemini answers and RAGAS scoring need `GEMINI_API_KEY`; those calls send the question and retrieved text to Google's Gemini API. Never commit credentials. The default generation model is `gemini-3.8-flash`.
 
 ## Parse and inspect chunks
 
@@ -65,9 +65,9 @@ After choosing a profile from your own documents and labels, index it. For a smo
 python -m docmind.cli ingest examples/sample.txt --profile medium
 ```
 
-Replace `medium` with `small` or `large` if your measured results support that choice. Indexed vectors and chunk metadata persist in the configured Zilliz Cloud collection. One profile is kept per file; re-ingesting that file replaces its earlier chunks.
+Replace `medium` with `small` or `large` if your measured results support that choice. The first hybrid ingest creates `rag_system_hybrid` with dense and BM25 indexes. Re-ingest each document you want to search there; the earlier `rag_system` collection is left unchanged. One profile is kept per file; re-ingesting that file replaces its earlier chunks.
 
-## Ask a grounded question (Phase 2)
+## Ask a grounded question
 
 Set `GEMINI_API_KEY` in `.env`. `GEMINI_MODEL` defaults to `gemini-3.8-flash`; set it to another currently supported Gemini model ID if needed.
 
@@ -75,7 +75,17 @@ Set `GEMINI_API_KEY` in `.env`. `GEMINI_MODEL` defaults to `gemini-3.8-flash`; s
 python -m docmind.cli ask "Where does DocMind store its local index?" --profile medium
 ```
 
-Pass the same `--profile` used by `ingest`, or set `DOCMIND_ACTIVE_CHUNK_PROFILE` to that profile. Phase 2 uses vector-only search and returns up to five chunks by default. A response with no citations or invented citation numbers is replaced with the not-found answer. The optional `DOCMIND_MIN_RELEVANCE_SCORE` is unset by default because a useful threshold needs calibration against your documents.
+Pass the same `--profile` used by `ingest`, or set `DOCMIND_ACTIVE_CHUNK_PROFILE` to that profile. Hybrid retrieval fuses semantic and keyword matches with RRF, then the cross-encoder reranks up to 20 candidates and sends the top five to Gemini. Answers stream by default; use `--no-stream` to wait for the complete answer. The first ask may download the reranker model; set `DOCMIND_RERANKER_ENABLED=false` to disable reranking. A response with no citations or invented citation numbers is replaced with the not-found answer. The optional `DOCMIND_MIN_RELEVANCE_SCORE` is unset by default because a useful hybrid-score threshold needs calibration against your documents.
+
+## Evaluate answer quality with RAGAS
+
+`eval/rag_questions.example.jsonl` contains a small manually labelled benchmark based on the public sample document. Each row has a question, a reference answer, and a relevant evidence snippet. Run it against the configured Zilliz collection:
+
+```powershell
+python -m docmind.cli ragas-eval --queries eval/rag_questions.example.jsonl
+```
+
+The command reports per-question `faithfulness`, `response_relevancy`, `context_precision`, and `context_recall` scores and writes a CSV to `eval/results/ragas_latest.csv`. It also reports whether retrieval returned the labelled evidence snippet. RAGAS scores are measurements for this benchmark; they do not establish universal 100% accuracy. The evaluator uses Gemini and Google embeddings, so benchmark questions, references, generated answers, and retrieved chunks are sent to Google's API.
 
 ### Run from VS Code
 
@@ -91,4 +101,4 @@ pytest -q
 
 ## Privacy
 
-Parsing and local embeddings happen on your machine. Document chunks and vectors are uploaded to the configured Zilliz Cloud collection. Phase 2 also sends the user's question and retrieved document excerpts to Google's external Gemini API. Google says content submitted on the AI Studio Free Tier may be used to improve its products, so use public or dummy documents and do not send confidential material. Scanned PDFs, exact DOCX/TXT page citations, and multi-process local indexing are current limitations. A grounded prompt and valid citation IDs reduce errors, but do not mathematically guarantee each cited claim is supported; later evaluation measures that.
+Parsing, BGE-M3 embeddings, and cross-encoder reranking happen on your machine. Document chunks and vectors are uploaded to Zilliz Cloud. Answer generation and RAGAS scoring send questions, references, generated answers, and retrieved text to Google's external Gemini API; RAGAS response-relevancy embeddings reuse local BGE-M3. Google says content submitted on the AI Studio Free Tier may be used to improve its products, so use public or dummy documents and do not send confidential material. Scanned PDFs, exact DOCX/TXT page citations, and multi-process local indexing are current limitations. A grounded prompt and valid citation IDs reduce errors, but do not mathematically guarantee each cited claim is supported; RAGAS helps measure the behavior on a labelled benchmark.

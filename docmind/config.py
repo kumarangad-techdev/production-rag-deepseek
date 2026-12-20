@@ -18,14 +18,17 @@ class Settings:
     device: str = "cpu"
     zilliz_uri: str | None = None
     zilliz_token: str | None = None
-    collection_name: str = "rag_system"
+    collection_name: str = "rag_system_hybrid"
     batch_size: int = 16
     max_file_mb: int = 25
     chunk_size: int = 1000
     chunk_overlap: int = 150
     active_chunk_profile: str = "default"
     retrieval_top_k: int = 5
+    retrieval_candidate_k: int = 20
     min_relevance_score: float | None = None
+    reranker_enabled: bool = True
+    reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     gemini_api_key: str | None = None
     gemini_model: str = "gemini-3.8-flash"
     gemini_temperature: float = 0.0
@@ -40,18 +43,24 @@ class Settings:
             device=os.getenv("DOCMIND_DEVICE", "cpu").strip(),
             zilliz_uri=os.getenv("ZILLIZ_URI", "").strip() or None,
             zilliz_token=os.getenv("ZILLIZ_TOKEN", "").strip() or None,
-            collection_name=os.getenv("DOCMIND_COLLECTION", "rag_system").strip(),
+            collection_name=os.getenv("DOCMIND_COLLECTION", "rag_system_hybrid").strip(),
             batch_size=int(os.getenv("DOCMIND_BATCH_SIZE", "16")),
             max_file_mb=int(os.getenv("DOCMIND_MAX_FILE_MB", "25")),
             chunk_size=int(os.getenv("DOCMIND_CHUNK_SIZE", "1000")),
             chunk_overlap=int(os.getenv("DOCMIND_CHUNK_OVERLAP", "150")),
             active_chunk_profile=os.getenv("DOCMIND_ACTIVE_CHUNK_PROFILE", "default").strip(),
             retrieval_top_k=int(os.getenv("DOCMIND_RETRIEVAL_TOP_K", "5")),
+            retrieval_candidate_k=int(os.getenv("DOCMIND_RETRIEVAL_CANDIDATE_K", "20")),
             min_relevance_score=(
                 float(os.environ["DOCMIND_MIN_RELEVANCE_SCORE"])
                 if os.getenv("DOCMIND_MIN_RELEVANCE_SCORE", "").strip()
                 else None
             ),
+            reranker_enabled=os.getenv("DOCMIND_RERANKER_ENABLED", "true").strip().casefold()
+            in {"1", "true", "yes", "on"},
+            reranker_model=os.getenv(
+                "DOCMIND_RERANKER_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2"
+            ).strip(),
             gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip() or None,
             gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip(),
             gemini_temperature=float(os.getenv("GEMINI_TEMPERATURE", "0")),
@@ -77,8 +86,12 @@ class Settings:
             raise ValueError("DOCMIND_CHUNK_OVERLAP must be >= 0 and less than chunk size.")
         if self.retrieval_top_k < 1:
             raise ValueError("DOCMIND_RETRIEVAL_TOP_K must be at least 1.")
-        if self.min_relevance_score is not None and not -1 <= self.min_relevance_score <= 1:
-            raise ValueError("DOCMIND_MIN_RELEVANCE_SCORE must be between -1 and 1 for cosine similarity.")
+        if self.retrieval_candidate_k < 1:
+            raise ValueError("DOCMIND_RETRIEVAL_CANDIDATE_K must be at least 1.")
+        if self.reranker_enabled and not self.reranker_model:
+            raise ValueError("DOCMIND_RERANKER_MODEL cannot be empty when reranking is enabled.")
+        if self.min_relevance_score is not None and not 0 <= self.min_relevance_score <= 1:
+            raise ValueError("DOCMIND_MIN_RELEVANCE_SCORE must be between 0 and 1 for hybrid search.")
         if not 0 <= self.gemini_temperature <= 2:
             raise ValueError("GEMINI_TEMPERATURE must be between 0 and 2.")
         if self.gemini_max_output_tokens < 1:

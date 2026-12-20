@@ -13,6 +13,10 @@ class EmbeddingError(DocMindError):
     """Raised when the local embedding model cannot encode input."""
 
 
+class RerankingError(DocMindError):
+    """Raised when the local cross-encoder cannot rerank candidates."""
+
+
 class VectorStoreError(DocMindError):
     """Raised for Zilliz/Milvus collection or persistence errors."""
 

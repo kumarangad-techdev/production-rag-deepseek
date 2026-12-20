@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass
-from typing import Protocol, Sequence
+from typing import Callable, Protocol, Sequence
 
 from docmind.generation import ABSTENTION, GeneratedAnswer
 from docmind.retrieval import RetrievedChunk, VectorRetriever
@@ -35,6 +35,13 @@ class RagResponse:
 
 class Generator(Protocol):
     def complete(self, question: str, chunks: Sequence[RetrievedChunk]) -> GeneratedAnswer: ...
+
+    def complete_stream(
+        self,
+        question: str,
+        chunks: Sequence[RetrievedChunk],
+        on_text: Callable[[str], None],
+    ) -> GeneratedAnswer: ...
 
 
 def validate_citations(
@@ -88,7 +95,11 @@ class RagService:
         self.top_k = top_k
         self.min_score = min_score
 
-    def ask(self, question: str) -> RagResponse:
+    def ask(
+        self,
+        question: str,
+        on_text: Callable[[str], None] | None = None,
+    ) -> RagResponse:
         question = question.strip()
         if not question:
             raise ValueError("Question cannot be empty.")
@@ -115,7 +126,13 @@ class RagService:
             )
 
         generation_start = time.perf_counter()
-        generated = self.generator.complete(question, chunks)
+        stream_complete = getattr(self.generator, "complete_stream", None)
+        if on_text is not None and callable(stream_complete):
+            generated = stream_complete(question, chunks, on_text)
+        else:
+            generated = self.generator.complete(question, chunks)
+            if on_text is not None and generated.text:
+                on_text(generated.text)
         generation_ms = (time.perf_counter() - generation_start) * 1000
         answer, sources = validate_citations(generated.text, chunks)
         return RagResponse(

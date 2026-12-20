@@ -10,7 +10,7 @@ from docmind.exceptions import VectorStoreError
 from docmind.models import DocumentChunk
 
 
-TEXT_FIELD_MAX_BYTES = 1536
+TEXT_FIELD_MAX_BYTES = 10000
 
 
 class VectorStore:
@@ -25,6 +25,7 @@ class VectorStore:
         self.collection_name = collection_name
         self._owns_client = client is None
         self._vector_dimension: int | None = None
+        self._has_sparse_vector = False
         try:
             if client is not None:
                 self.client = client
@@ -36,6 +37,7 @@ class VectorStore:
                 self.client = MilvusClient(uri=uri, token=token)
             if self.collection_exists():
                 self._vector_dimension = self._read_vector_dimension()
+                self._has_sparse_vector = self._read_sparse_vector_support()
                 self.client.load_collection(collection_name=self.collection_name)
         except Exception as exc:
             if isinstance(exc, VectorStoreError):
@@ -62,24 +64,55 @@ class VectorStore:
             f"Collection {self.collection_name!r} has no FLOAT_VECTOR field named 'vector'."
         )
 
+    def _read_sparse_vector_support(self) -> bool:
+        try:
+            description = self.client.describe_collection(collection_name=self.collection_name)
+            return any(
+                field.get("name") == "sparse_vector"
+                and field.get("type") in {"SPARSE_FLOAT_VECTOR", 104}
+                for field in description.get("fields", [])
+            )
+        except Exception as exc:
+            raise VectorStoreError(f"Could not inspect hybrid-search schema ({type(exc).__name__}).") from exc
+
     def ensure_collection(self, embedding_dimension: int) -> None:
         if embedding_dimension < 1:
             raise ValueError("Embedding vectors must have at least one dimension.")
         try:
             if not self.collection_exists():
-                from pymilvus import DataType
+                from pymilvus import DataType, Function, FunctionType
 
                 schema = self.client.create_schema(auto_id=False, enable_dynamic_field=True)
                 schema.add_field("primary_key", DataType.INT64, is_primary=True, auto_id=False)
                 schema.add_field("vector", DataType.FLOAT_VECTOR, dim=embedding_dimension)
-                schema.add_field("text", DataType.VARCHAR, max_length=TEXT_FIELD_MAX_BYTES)
+                schema.add_field(
+                    "text",
+                    DataType.VARCHAR,
+                    max_length=10000,
+                    enable_analyzer=True,
+                )
+                schema.add_field("sparse_vector", DataType.SPARSE_FLOAT_VECTOR)
                 schema.add_field("source", DataType.VARCHAR, max_length=10000, nullable=True)
                 schema.add_field("json", DataType.JSON, nullable=True)
+                schema.add_function(
+                    Function(
+                        name="text_bm25",
+                        function_type=FunctionType.BM25,
+                        input_field_names=["text"],
+                        output_field_names=["sparse_vector"],
+                    )
+                )
                 index_params = self.client.prepare_index_params()
                 index_params.add_index(
                     field_name="vector",
                     index_type="AUTOINDEX",
                     metric_type="COSINE",
+                )
+                index_params.add_index(
+                    field_name="sparse_vector",
+                    index_type="SPARSE_INVERTED_INDEX",
+                    metric_type="BM25",
+                    params={"inverted_index_algo": "DAAT_MAXSCORE"},
                 )
                 self.client.create_collection(
                     collection_name=self.collection_name,
@@ -88,6 +121,12 @@ class VectorStore:
                 )
                 self.client.load_collection(collection_name=self.collection_name)
             self._vector_dimension = self._read_vector_dimension()
+            self._has_sparse_vector = self._read_sparse_vector_support()
+            if not self._has_sparse_vector:
+                raise VectorStoreError(
+                    f"Collection {self.collection_name!r} has no BM25 sparse_vector field. "
+                    "Use a new hybrid collection and re-ingest documents."
+                )
             if embedding_dimension > self._vector_dimension:
                 raise VectorStoreError(
                     f"Collection {self.collection_name!r} stores {self._vector_dimension}-dimensional vectors, "
@@ -158,6 +197,63 @@ class VectorStore:
             if isinstance(exc, VectorStoreError):
                 raise
             raise VectorStoreError(f"Could not write chunks to Zilliz ({type(exc).__name__}).") from exc
+
+    def hybrid_search(
+        self,
+        query_text: str,
+        vector: Sequence[float],
+        *,
+        profile_name: str,
+        top_k: int,
+        min_score: float | None = None,
+    ) -> list[tuple[dict[str, object], float]]:
+        if not self.collection_exists():
+            return []
+        self.ensure_collection(len(vector))
+        safe_profile = profile_name.replace("\\", "\\\\").replace('"', '\\"')
+        expression = f'json["profile_name"] == "{safe_profile}"'
+        try:
+            from pymilvus import AnnSearchRequest, RRFRanker
+
+            dense_request = AnnSearchRequest(
+                data=[self._fit_vector(vector)],
+                anns_field="vector",
+                param={"metric_type": "COSINE", "params": {}},
+                limit=top_k,
+                filter=expression,
+            )
+            sparse_request = AnnSearchRequest(
+                data=[query_text],
+                anns_field="sparse_vector",
+                param={"metric_type": "BM25", "params": {}},
+                limit=top_k,
+                filter=expression,
+            )
+            results = self.client.hybrid_search(
+                collection_name=self.collection_name,
+                reqs=[dense_request, sparse_request],
+                ranker=RRFRanker(k=60),
+                limit=top_k,
+                output_fields=["json"],
+            )
+        except Exception as exc:
+            raise VectorStoreError(f"Zilliz hybrid search failed ({type(exc).__name__}).") from exc
+
+        matches: list[tuple[dict[str, object], float]] = []
+        for hit in (results[0] if results else []):
+            entity = hit.get("entity") or {}
+            payload = entity.get("json") or {}
+            if isinstance(payload, str):
+                try:
+                    payload = json.loads(payload)
+                except json.JSONDecodeError:
+                    continue
+            if not isinstance(payload, dict):
+                continue
+            score = float(hit.get("distance", 0.0))
+            if min_score is None or score >= min_score:
+                matches.append((payload, score))
+        return matches
 
     def search(
         self,

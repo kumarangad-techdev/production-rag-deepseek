@@ -1,4 +1,4 @@
-"""Vector-only retrieval from the active Zilliz chunk profile."""
+"""Dense and BM25 hybrid retrieval with optional cross-encoder reranking."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from docmind.embeddings import Embedder
 from docmind.exceptions import DocMindError, VectorStoreError
+from docmind.reranking import CrossEncoderReranker
 from docmind.vector_store import VectorStore
 
 
@@ -25,9 +26,17 @@ class RetrievedChunk:
 
 
 class VectorRetriever:
-    def __init__(self, store: VectorStore, embedder: Embedder) -> None:
+    def __init__(
+        self,
+        store: VectorStore,
+        embedder: Embedder,
+        reranker: CrossEncoderReranker | None = None,
+        candidate_k: int = 20,
+    ) -> None:
         self.store = store
         self.embedder = embedder
+        self.reranker = reranker
+        self.candidate_k = max(1, candidate_k)
 
     def retrieve(
         self,
@@ -46,12 +55,23 @@ class VectorRetriever:
             if not self.store.collection_exists():
                 raise DocMindError("No vector index found. Ingest at least one document first.")
             vector = self.embedder.embed_queries([query])[0]
-            matches = self.store.search(
-                vector,
-                profile_name=profile_name,
-                top_k=top_k,
-                min_score=min_score,
-            )
+            search_k = max(top_k, self.candidate_k) if self.reranker else top_k
+            hybrid_search = getattr(self.store, "hybrid_search", None)
+            if callable(hybrid_search):
+                matches = hybrid_search(
+                    query,
+                    vector,
+                    profile_name=profile_name,
+                    top_k=search_k,
+                    min_score=min_score,
+                )
+            else:
+                matches = self.store.search(
+                    vector,
+                    profile_name=profile_name,
+                    top_k=search_k,
+                    min_score=min_score,
+                )
         except DocMindError:
             raise
         except Exception as exc:
@@ -82,5 +102,7 @@ class VectorRetriever:
                     section_title=section_title if isinstance(section_title, str) else None,
                 )
             )
-        return chunks
+        if self.reranker is not None:
+            return self.reranker.rerank(query, chunks, top_k=top_k)
+        return chunks[:top_k]
 

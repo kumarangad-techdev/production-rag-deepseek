@@ -14,12 +14,14 @@ from docmind.chunk_experiment import (
 from docmind.chunking import CHUNK_PROFILES
 from docmind.config import Settings
 from docmind.embeddings import SentenceTransformerEmbedder
+from docmind.evaluation import run_ragas_evaluation
 from docmind.exceptions import DocMindError
 from docmind.generation import GeminiGenerator
 from docmind.ingestion import ingest_file, make_chunks
 from docmind.loaders import SUPPORTED_EXTENSIONS
 from docmind.models import ChunkConfig
 from docmind.rag import RagService
+from docmind.reranking import CrossEncoderReranker
 from docmind.retrieval import VectorRetriever
 from docmind.vector_store import VectorStore
 
@@ -151,16 +153,38 @@ def _cmd_ask(args: argparse.Namespace) -> int:
             device=settings.device,
             batch_size=settings.batch_size,
         )
+        reranker = (
+            CrossEncoderReranker(settings.reranker_model, settings.device)
+            if settings.reranker_enabled
+            else None
+        )
         generator = GeminiGenerator(settings)
         service = RagService(
-            retriever=VectorRetriever(store, embedder),
+            retriever=VectorRetriever(
+                store,
+                embedder,
+                reranker=reranker,
+                candidate_k=settings.retrieval_candidate_k,
+            ),
             generator=generator,
             profile_name=args.profile or settings.active_chunk_profile,
             top_k=args.top_k or settings.retrieval_top_k,
             min_score=settings.min_relevance_score,
         )
-        result = service.ask(args.question)
-        print(result.answer)
+        streamed: list[str] = []
+        if args.no_stream:
+            result = service.ask(args.question)
+            print(result.answer)
+        else:
+            def emit(text: str) -> None:
+                streamed.append(text)
+                print(text, end="", flush=True)
+
+            result = service.ask(args.question, on_text=emit)
+            if streamed:
+                print()
+            if not streamed or result.answer != "".join(streamed).strip():
+                print(result.answer)
         if result.sources:
             print("\nSources:")
             for source in result.sources:
@@ -181,8 +205,18 @@ def _cmd_ask(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_ragas_eval(args: argparse.Namespace) -> int:
+    settings = Settings.from_env()
+    rows, averages = run_ragas_evaluation(settings, args.queries, args.output, max_samples=args.limit)
+    print(f"\nRAGAS evaluation: {len(rows)} questions | output={Path(args.output)}")
+    print(f"{'metric':24} {'mean':>8}")
+    for metric, value in averages.items():
+        print(f"{metric:24} {value:8.3f}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="docmind", description="DocMind Phase 1 CLI")
+    parser = argparse.ArgumentParser(prog="docmind", description="DocMind document RAG CLI")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     ingest_parser = subparsers.add_parser("ingest", help="Parse, chunk, embed, and index documents")
@@ -205,11 +239,33 @@ def build_parser() -> argparse.ArgumentParser:
     compare_parser.add_argument("--top-k", type=int, default=5)
     compare_parser.set_defaults(func=_cmd_compare_chunks)
 
-    ask_parser = subparsers.add_parser("ask", help="Ask a question using vector retrieval and grounded Gemini answers")
+    ask_parser = subparsers.add_parser("ask", help="Ask a question with hybrid search, reranking, and Gemini")
     ask_parser.add_argument("question", help="Question to answer from the indexed documents")
     ask_parser.add_argument("--profile", choices=["default", "small", "medium", "large"])
     ask_parser.add_argument("--top-k", type=int)
+    ask_parser.add_argument("--no-stream", action="store_true", help="Wait for the complete answer before printing")
     ask_parser.set_defaults(func=_cmd_ask)
+
+    ragas_parser = subparsers.add_parser(
+        "ragas-eval",
+        help="Evaluate retrieval and answer quality with a labelled RAGAS benchmark",
+    )
+    ragas_parser.add_argument(
+        "--queries",
+        default="eval/rag_questions.example.jsonl",
+        help="JSONL rows with question, reference, and relevant_snippet fields",
+    )
+    ragas_parser.add_argument(
+        "--output",
+        default="eval/results/ragas_latest.csv",
+        help="Per-question CSV result path",
+    )
+    ragas_parser.add_argument(
+        "--limit",
+        type=int,
+        help="Run only the first N benchmark cases (useful for a quick smoke evaluation)",
+    )
+    ragas_parser.set_defaults(func=_cmd_ragas_eval)
     return parser
 
 
