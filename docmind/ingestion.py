@@ -1,4 +1,4 @@
-"""Connect parsers, chunking, local embeddings, and Qdrant persistence."""
+"""Connect parsers, chunking, local embeddings, and Zilliz persistence."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ class IngestionResult:
     profile_name: str
     source_blocks: int
     chunk_count: int
-    qdrant_count: int
+    collection_count: int
 
 
 def ingest_file(
@@ -42,7 +42,7 @@ def ingest_file(
         profile_name=profile.name,
         source_blocks=len(document.spans),
         chunk_count=len(chunks),
-        qdrant_count=store.count(),
+        collection_count=store.count(),
     )
 
 

@@ -14,8 +14,8 @@ class EmbeddingError(DocMindError):
 
 
 class VectorStoreError(DocMindError):
-    """Raised for Qdrant collection or persistence errors."""
+    """Raised for Zilliz/Milvus collection or persistence errors."""
 
 
-class DeepSeekError(DocMindError):
-    """Raised when the DeepSeek request fails or returns an unusable response."""
+class GenerationError(DocMindError):
+    """Raised when a model API request fails or returns an unusable response."""

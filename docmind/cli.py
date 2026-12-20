@@ -1,4 +1,4 @@
-"""Phase 1 and Phase 2 commands for ingestion and basic vector RAG."""
+"""Commands for ingestion, chunk analysis, and Gemini-backed document Q&A."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from docmind.chunking import CHUNK_PROFILES
 from docmind.config import Settings
 from docmind.embeddings import SentenceTransformerEmbedder
 from docmind.exceptions import DocMindError
-from docmind.generation import DeepSeekGenerator
+from docmind.generation import GeminiGenerator
 from docmind.ingestion import ingest_file, make_chunks
 from docmind.loaders import SUPPORTED_EXTENSIONS
 from docmind.models import ChunkConfig
@@ -72,7 +72,11 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
         device=settings.device,
         batch_size=settings.batch_size,
     )
-    store = VectorStore(settings.collection_name, path=settings.qdrant_path)
+    store = VectorStore(
+        settings.collection_name,
+        uri=settings.zilliz_uri,
+        token=settings.zilliz_token,
+    )
     try:
         for path in files:
             result = ingest_file(
@@ -85,7 +89,7 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
             print(
                 f"Indexed {result.file_name}: {result.chunk_count} chunks "
                 f"({result.source_blocks} source blocks), profile={result.profile_name}; "
-                f"collection total={result.qdrant_count}"
+                f"collection total={result.collection_count}"
             )
     finally:
         store.close()
@@ -133,17 +137,21 @@ def _cmd_compare_chunks(args: argparse.Namespace) -> int:
 def _cmd_ask(args: argparse.Namespace) -> int:
     settings = Settings.from_env()
     settings.validate_for_generation()
-    store = VectorStore(settings.collection_name, path=settings.qdrant_path)
-    generator: DeepSeekGenerator | None = None
+    store = VectorStore(
+        settings.collection_name,
+        uri=settings.zilliz_uri,
+        token=settings.zilliz_token,
+    )
+    generator: GeminiGenerator | None = None
     try:
-        if not store.client.collection_exists(settings.collection_name):
+        if not store.collection_exists():
             raise DocMindError("No vector index found. Run the ingest command first.")
         embedder = SentenceTransformerEmbedder(
             model_name=settings.embedding_model,
             device=settings.device,
             batch_size=settings.batch_size,
         )
-        generator = DeepSeekGenerator(settings)
+        generator = GeminiGenerator(settings)
         service = RagService(
             retriever=VectorRetriever(store, embedder),
             generator=generator,
@@ -161,7 +169,7 @@ def _cmd_ask(args: argparse.Namespace) -> int:
                     f"(score={source.score:.3f})"
                 )
         print(
-            f"\nmodel={result.model or settings.deepseek_model} "
+            f"\nmodel={result.model or settings.gemini_model} "
             f"prompt_tokens={result.prompt_tokens} completion_tokens={result.completion_tokens} "
             f"retrieval_ms={result.retrieval_ms:.1f} generation_ms={result.generation_ms:.1f} "
             f"total_ms={result.total_ms:.1f}"
@@ -181,7 +189,7 @@ def build_parser() -> argparse.ArgumentParser:
     ingest_parser.add_argument("paths", nargs="+", help="Files and/or directories")
     ingest_parser.add_argument("--profile", choices=["default", "small", "medium", "large"], default="default")
     ingest_parser.add_argument("--recursive", action="store_true", help="Walk subdirectories")
-    ingest_parser.add_argument("--dry-run", action="store_true", help="Parse and chunk without model download or Qdrant writes")
+    ingest_parser.add_argument("--dry-run", action="store_true", help="Parse and chunk without model download or Zilliz writes")
     ingest_parser.set_defaults(func=_cmd_ingest)
 
     stats_parser = subparsers.add_parser("chunk-stats", help="Compare chunk sizes and counts without embeddings")
@@ -197,7 +205,7 @@ def build_parser() -> argparse.ArgumentParser:
     compare_parser.add_argument("--top-k", type=int, default=5)
     compare_parser.set_defaults(func=_cmd_compare_chunks)
 
-    ask_parser = subparsers.add_parser("ask", help="Ask a question using vector retrieval and grounded generation")
+    ask_parser = subparsers.add_parser("ask", help="Ask a question using vector retrieval and grounded Gemini answers")
     ask_parser.add_argument("question", help="Question to answer from the indexed documents")
     ask_parser.add_argument("--profile", choices=["default", "small", "medium", "large"])
     ask_parser.add_argument("--top-k", type=int)

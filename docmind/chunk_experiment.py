@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
-
-from qdrant_client import QdrantClient
 
 from docmind.chunking import CHUNK_PROFILES, chunk_document
 from docmind.embeddings import Embedder
 from docmind.exceptions import DocMindError
 from docmind.loaders import SUPPORTED_EXTENSIONS, parse_document
 from docmind.models import ChunkConfig, DocumentChunk, ParsedDocument
-from docmind.vector_store import VectorStore
 
 
 @dataclass(frozen=True)
@@ -91,17 +89,6 @@ def collect_documents(paths: Sequence[str | Path], max_file_mb: int = 25) -> lis
     return [parse_document(path, max_file_mb=max_file_mb) for path in unique]
 
 
-def _index_chunks(chunks: Sequence[DocumentChunk], vectors: Sequence[Sequence[float]], name: str) -> VectorStore:
-    store = VectorStore(
-        collection_name=f"experiment_{name}",
-        client=QdrantClient(location=":memory:"),
-    )
-    store.ensure_collection(len(vectors[0]))
-    # Use synthetic IDs for each profile-specific in-memory comparison collection.
-    store.replace_file_profile(chunks, vectors, batch_size=128)
-    return store
-
-
 def compare_profiles(
     documents: Sequence[ParsedDocument],
     queries: Sequence[GoldQuery],
@@ -119,32 +106,23 @@ def compare_profiles(
         if not chunks:
             raise DocMindError(f"No chunks were created for profile {profile.name}.")
         vectors = embedder.embed_documents([chunk.text for chunk in chunks])
-        store = _index_chunks(chunks, vectors, profile.name)
         reciprocal_ranks: list[float] = []
         hits = 0
-        try:
-            for gold, query_vector in zip(queries, query_vectors, strict=True):
-                response = store.client.query_points(
-                    collection_name=store.collection_name,
-                    query=list(query_vector),
-                    limit=top_k,
-                    with_payload=True,
-                )
-                rank = next(
-                    (
-                        rank
-                        for rank, point in enumerate(response.points, 1)
-                        if point.payload and _is_relevant_from_payload(point.payload, gold)
-                    ),
-                    None,
-                )
-                if rank is None:
-                    reciprocal_ranks.append(0.0)
-                else:
-                    hits += 1
-                    reciprocal_ranks.append(1.0 / rank)
-        finally:
-            store.client.close()
+        for gold, query_vector in zip(queries, query_vectors, strict=True):
+            ranked = sorted(
+                zip(chunks, vectors, strict=True),
+                key=lambda item: _cosine_similarity(item[1], query_vector),
+                reverse=True,
+            )[:top_k]
+            rank = next(
+                (rank for rank, (chunk, _) in enumerate(ranked, 1) if _is_relevant_chunk(chunk, gold)),
+                None,
+            )
+            if rank is None:
+                reciprocal_ranks.append(0.0)
+            else:
+                hits += 1
+                reciprocal_ranks.append(1.0 / rank)
         results.append(
             ProfileResult(
                 profile=profile.name,
@@ -157,21 +135,31 @@ def compare_profiles(
     return results
 
 
-def _is_relevant_from_payload(payload: dict[str, object], gold: GoldQuery) -> bool:
-    if str(payload.get("file_name", "")).casefold() != gold.relevant_file.casefold():
+def _cosine_similarity(left: Sequence[float], right: Sequence[float]) -> float:
+    if len(left) != len(right):
+        raise ValueError("Query and document embeddings must have the same dimension.")
+    dot = sum(a * b for a, b in zip(left, right, strict=True))
+    left_norm = math.sqrt(sum(value * value for value in left))
+    right_norm = math.sqrt(sum(value * value for value in right))
+    if not left_norm or not right_norm:
+        return 0.0
+    return dot / (left_norm * right_norm)
+
+
+def _is_relevant_chunk(chunk: DocumentChunk, gold: GoldQuery) -> bool:
+    if chunk.file_name.casefold() != gold.relevant_file.casefold():
         return False
-    if gold.relevant_page is not None and payload.get("page_number") != gold.relevant_page:
+    if gold.relevant_page is not None and chunk.page_number != gold.relevant_page:
         return False
     if gold.relevant_paragraph is not None:
-        start = payload.get("paragraph_start")
-        end = payload.get("paragraph_end")
+        start = chunk.paragraph_start
+        end = chunk.paragraph_end
         if not isinstance(start, int) or not isinstance(end, int):
             return False
         if not start <= gold.relevant_paragraph <= end:
             return False
     if gold.relevant_location is not None:
-        location = str(payload.get("location", "")).casefold()
-        if gold.relevant_location.casefold() not in location:
+        if gold.relevant_location.casefold() not in chunk.location.casefold():
             return False
     return True
 

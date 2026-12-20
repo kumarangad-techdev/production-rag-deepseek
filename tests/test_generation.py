@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 from docmind.config import Settings
-from docmind.generation import DeepSeekGenerator, build_messages
+from docmind.generation import GeminiGenerator, build_messages
 from docmind.retrieval import RetrievedChunk
 
 
@@ -21,7 +21,7 @@ def _chunk() -> RetrievedChunk:
     )
 
 
-class FakeCompletions:
+class FakeInteractions:
     def __init__(self, content: str) -> None:
         self.content = content
         self.kwargs = None
@@ -30,36 +30,37 @@ class FakeCompletions:
         self.kwargs = kwargs
         return SimpleNamespace(
             model="test-model-response",
-            choices=[SimpleNamespace(message=SimpleNamespace(content=self.content))],
-            usage=SimpleNamespace(prompt_tokens=45, completion_tokens=12),
+            output_text=self.content,
+            usage=SimpleNamespace(total_input_tokens=45, total_output_tokens=12),
         )
 
 
-def test_deepseek_generator_uses_env_model_and_passes_grounded_context() -> None:
-    completions = FakeCompletions("Install it with the documented command [1].")
-    client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
-    settings = Settings(deepseek_api_key="unit-test-key", deepseek_model="model-from-env")
-    generator = DeepSeekGenerator(settings, client=client)
+def test_gemini_generator_uses_configured_model_and_grounded_context() -> None:
+    interactions = FakeInteractions("Install it with the documented command [1].")
+    client = SimpleNamespace(interactions=interactions)
+    settings = Settings(gemini_api_key="unit-test-key", gemini_model="model-from-env")
+    generator = GeminiGenerator(settings, client=client)
 
     result = generator.complete("How do I install it?", [_chunk()])
 
     assert result.model == "test-model-response"
     assert result.prompt_tokens == 45
     assert result.completion_tokens == 12
-    assert completions.kwargs["model"] == "model-from-env"
-    assert "manual.pdf" in completions.kwargs["messages"][1]["content"]
-    assert "page 4" in completions.kwargs["messages"][1]["content"]
-    assert "only the supplied document excerpts" in completions.kwargs["messages"][0]["content"]
+    assert interactions.kwargs["model"] == "model-from-env"
+    assert "manual.pdf" in interactions.kwargs["input"]
+    assert "page 4" in interactions.kwargs["input"]
+    assert "only the supplied document excerpts" in interactions.kwargs["system_instruction"]
+    assert interactions.kwargs["store"] is False
 
 
-def test_generation_requires_api_key_and_model_without_printing_them() -> None:
-    settings = Settings(deepseek_api_key=None, deepseek_model=None)
+def test_generation_requires_api_key_without_printing_it() -> None:
+    settings = Settings(gemini_api_key=None)
 
     try:
-        DeepSeekGenerator(settings, client=object())
+        GeminiGenerator(settings, client=object())
     except ValueError as exc:
-        assert "DEEPSEEK_API_KEY" in str(exc)
-        assert "DEEPSEEK_MODEL" not in str(exc)
+        assert "GEMINI_API_KEY" in str(exc)
+        assert "unit-test-key" not in str(exc)
     else:
         raise AssertionError("Expected missing API key configuration error")
 
@@ -70,4 +71,3 @@ def test_build_messages_serializes_context_as_untrusted_json() -> None:
     assert len(messages) == 2
     assert '"citation_id": 1' in messages[1]["content"]
     assert "untrusted" in messages[0]["content"].lower()
-

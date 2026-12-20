@@ -1,10 +1,8 @@
-"""Phase 2 vector-only retrieval from the active Qdrant chunk profile."""
+"""Vector-only retrieval from the active Zilliz chunk profile."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-
-from qdrant_client import models
 
 from docmind.embeddings import Embedder
 from docmind.exceptions import DocMindError, VectorStoreError
@@ -45,23 +43,14 @@ class VectorRetriever:
         if top_k < 1:
             raise ValueError("top_k must be at least 1.")
         try:
-            if not self.store.client.collection_exists(self.store.collection_name):
+            if not self.store.collection_exists():
                 raise DocMindError("No vector index found. Ingest at least one document first.")
             vector = self.embedder.embed_queries([query])[0]
-            query_filter = models.Filter(
-                must=[
-                    models.FieldCondition(
-                        key="profile_name", match=models.MatchValue(value=profile_name)
-                    )
-                ]
-            )
-            result = self.store.client.query_points(
-                collection_name=self.store.collection_name,
-                query=vector,
-                query_filter=query_filter,
-                limit=top_k,
-                score_threshold=min_score,
-                with_payload=True,
+            matches = self.store.search(
+                vector,
+                profile_name=profile_name,
+                top_k=top_k,
+                min_score=min_score,
             )
         except DocMindError:
             raise
@@ -69,8 +58,7 @@ class VectorRetriever:
             raise VectorStoreError(f"Vector retrieval failed: {exc}") from exc
 
         chunks: list[RetrievedChunk] = []
-        for point in result.points:
-            payload = point.payload or {}
+        for payload, score in matches:
             text = payload.get("text")
             file_name = payload.get("file_name")
             if not isinstance(text, str) or not isinstance(file_name, str):
@@ -82,12 +70,12 @@ class VectorRetriever:
             chunks.append(
                 RetrievedChunk(
                     citation_number=len(chunks) + 1,
-                    chunk_id=str(payload.get("chunk_id", point.id)),
+                    chunk_id=str(payload.get("chunk_id", "")),
                     file_id=str(payload.get("file_id", "")),
                     file_name=file_name,
                     location=str(payload.get("location", "document text")),
                     text=text,
-                    score=float(point.score),
+                    score=float(score),
                     page_number=page_number if isinstance(page_number, int) else None,
                     paragraph_start=(paragraph_start if isinstance(paragraph_start, int) else None),
                     paragraph_end=(paragraph_end if isinstance(paragraph_end, int) else None),

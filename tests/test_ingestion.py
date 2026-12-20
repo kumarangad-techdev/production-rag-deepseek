@@ -13,15 +13,14 @@ def test_txt_ingestion_embeds_and_persists_chunks(tmp_path: Path, memory_store, 
 
     assert result.file_name == "handbook.txt"
     assert result.chunk_count > 1
-    assert result.qdrant_count == result.chunk_count
-    response = memory_store.client.query_points(
-        collection_name=memory_store.collection_name,
-        query=fake_embedder.embed_documents(["document chunks"])[0],
-        limit=1,
-        with_payload=True,
+    assert result.collection_count == result.chunk_count
+    response = memory_store.search(
+        fake_embedder.embed_documents(["document chunks"])[0],
+        profile_name="test",
+        top_k=1,
     )
-    assert response.points[0].payload["file_name"] == "handbook.txt"
-    assert response.points[0].payload["text"]
+    assert response[0][0]["file_name"] == "handbook.txt"
+    assert response[0][0]["text"]
 
 
 def test_reingest_replaces_old_chunks_for_file(memory_store) -> None:
@@ -58,10 +57,8 @@ def test_reingest_replaces_old_chunks_for_file(memory_store) -> None:
     memory_store.replace_file_profile([replacement], [[1.0, 0.0, 0.0, 0.0]])
 
     assert memory_store.count() == 1
-    point = memory_store.client.retrieve(
-        collection_name=memory_store.collection_name,
-        ids=[replacement.point_id],
-        with_payload=True,
-    )[0]
-    assert point.payload["text"] == "new chunk"
+    matches = memory_store.search(
+        [1.0, 0.0, 0.0, 0.0], profile_name="medium", top_k=1
+    )
+    assert matches[0][0]["text"] == "new chunk"
 

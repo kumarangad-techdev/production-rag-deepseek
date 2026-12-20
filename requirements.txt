@@ -1,7 +1,7 @@
-# Versions checked against the projects' current PyPI releases on 2026-12-19.
-qdrant-client==1.20.1
+# Versions checked against the projects' current PyPI releases on 2026-12-20.
+pymilvus==3.0.5
 sentence-transformers==6.3.0
 pypdf==7.4.1
 python-docx==1.2.0
 python-dotenv==1.2.4
-openai==3.72.0
+google-genai==3.12.0
