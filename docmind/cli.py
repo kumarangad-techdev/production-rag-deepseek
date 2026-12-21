@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from docmind.chunk_experiment import (
@@ -24,6 +25,10 @@ from docmind.rag import RagService
 from docmind.reranking import CrossEncoderReranker
 from docmind.retrieval import VectorRetriever
 from docmind.vector_store import VectorStore
+
+
+def _log(message: str) -> None:
+    print(f"[{datetime.now().strftime('%H:%M:%S')}] {message}", flush=True)
 
 
 def _input_files(paths: list[str], recursive: bool) -> list[Path]:
@@ -171,38 +176,122 @@ def _cmd_ask(args: argparse.Namespace) -> int:
             top_k=args.top_k or settings.retrieval_top_k,
             min_score=settings.min_relevance_score,
         )
-        streamed: list[str] = []
-        if args.no_stream:
-            result = service.ask(args.question)
-            print(result.answer)
-        else:
-            def emit(text: str) -> None:
-                streamed.append(text)
-                print(text, end="", flush=True)
-
-            result = service.ask(args.question, on_text=emit)
-            if streamed:
-                print()
-            if not streamed or result.answer != "".join(streamed).strip():
-                print(result.answer)
-        if result.sources:
-            print("\nSources:")
-            for source in result.sources:
-                print(
-                    f"[{source.citation_number}] {source.file_name}, {source.location} "
-                    f"(score={source.score:.3f})"
-                )
-        print(
-            f"\nmodel={result.model or settings.gemini_model} "
-            f"prompt_tokens={result.prompt_tokens} completion_tokens={result.completion_tokens} "
-            f"retrieval_ms={result.retrieval_ms:.1f} generation_ms={result.generation_ms:.1f} "
-            f"total_ms={result.total_ms:.1f}"
-        )
+        _run_ask(service, settings, args.question, no_stream=args.no_stream)
     finally:
         if generator is not None:
             generator.close()
         store.close()
     return 0
+
+
+def _run_ask(
+    service: RagService,
+    settings: Settings,
+    question: str,
+    *,
+    no_stream: bool = False,
+) -> None:
+    streamed: list[str] = []
+    if no_stream:
+        result = service.ask(question)
+        print(result.answer)
+    else:
+        def emit(text: str) -> None:
+            streamed.append(text)
+            print(text, end="", flush=True)
+
+        result = service.ask(question, on_text=emit)
+        if streamed:
+            print()
+        if not streamed or result.answer != "".join(streamed).strip():
+            print(result.answer)
+    if result.sources:
+        print("\nSources:")
+        for source in result.sources:
+            print(
+                f"[{source.citation_number}] {source.file_name}, {source.location} "
+                f"(score={source.score:.3f})"
+            )
+    print(
+        f"\nmodel={result.model or settings.gemini_model} "
+        f"prompt_tokens={result.prompt_tokens} completion_tokens={result.completion_tokens} "
+        f"retrieval_ms={result.retrieval_ms:.1f} generation_ms={result.generation_ms:.1f} "
+        f"total_ms={result.total_ms:.1f}"
+    )
+
+
+def _interactive_main() -> int:
+    settings = Settings.from_env()
+    settings.validate_for_generation()
+
+    _log("[init] Connecting to Zilliz.")
+    store = VectorStore(
+        settings.collection_name,
+        uri=settings.zilliz_uri,
+        token=settings.zilliz_token,
+    )
+    generator: GeminiGenerator | None = None
+    try:
+        if not store.collection_exists():
+            raise DocMindError("No vector index found. Run the ingest command first.")
+        _log("[init] Zilliz connected.")
+        _log(f"[init] Loading embedding model '{settings.embedding_model}'...")
+        embedder = SentenceTransformerEmbedder(
+            model_name=settings.embedding_model,
+            device=settings.device,
+            batch_size=settings.batch_size,
+        )
+        _log("[init] Embedding model loaded.")
+        reranker = (
+            CrossEncoderReranker(settings.reranker_model, settings.device)
+            if settings.reranker_enabled
+            else None
+        )
+        if reranker is not None:
+            _log("[init] Reranker loaded.")
+        _log("[init] Creating Gemini client...")
+        generator = GeminiGenerator(settings)
+        _log("[init] Ready.")
+        service = RagService(
+            retriever=VectorRetriever(
+                store,
+                embedder,
+                reranker=reranker,
+                candidate_k=settings.retrieval_candidate_k,
+            ),
+            generator=generator,
+            profile_name=settings.active_chunk_profile,
+            top_k=settings.retrieval_top_k,
+            min_score=settings.min_relevance_score,
+            on_status=lambda message: _log(f"[ask] {message}"),
+        )
+        try:
+            question = input("Ask DocMind a question (blank to exit): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+        if not question:
+            return 0
+        try:
+            _run_ask(service, settings, question)
+        except (DocMindError, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+        while True:
+            try:
+                question = input("Ask DocMind a question (blank to exit): ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return 0
+            if not question:
+                return 0
+            try:
+                _run_ask(service, settings, question)
+            except (DocMindError, ValueError) as exc:
+                print(f"ERROR: {exc}", file=sys.stderr)
+    finally:
+        if generator is not None:
+            generator.close()
+        store.close()
 
 
 def _cmd_ragas_eval(args: argparse.Namespace) -> int:
@@ -270,6 +359,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if argv is None and len(sys.argv) == 1:
+        try:
+            return _interactive_main()
+        except (DocMindError, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

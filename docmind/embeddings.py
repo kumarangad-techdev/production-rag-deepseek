@@ -21,7 +21,14 @@ class SentenceTransformerEmbedder:
         try:
             from sentence_transformers import SentenceTransformer
 
-            self.model = SentenceTransformer(model_name, device=device)
+            try:
+                self.model = SentenceTransformer(
+                    model_name,
+                    device=device,
+                    local_files_only=True,
+                )
+            except Exception:
+                self.model = SentenceTransformer(model_name, device=device)
             get_dimension = getattr(self.model, "get_embedding_dimension", None)
             if not callable(get_dimension):
                 # Compatibility with Sentence Transformers releases before the rename.

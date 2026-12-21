@@ -39,13 +39,16 @@ def _chunk(number: int = 1) -> RetrievedChunk:
 
 def test_empty_retrieval_abstains_without_calling_generator() -> None:
     generator = FakeGenerator("This should not be generated.")
-    service = RagService(FakeRetriever([]), generator)
+    statuses: list[str] = []
+    service = RagService(FakeRetriever([]), generator, on_status=statuses.append)
 
     result = service.ask("What is missing?")
 
     assert result.answer == ABSTENTION
     assert result.sources == ()
     assert not generator.called
+    assert statuses[0].startswith("Retrieval started:")
+    assert statuses[1].startswith("Retrieval complete:")
 
 
 def test_valid_citation_is_mapped_to_file_and_page() -> None:

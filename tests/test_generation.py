@@ -65,6 +65,72 @@ def test_generation_requires_api_key_without_printing_it() -> None:
         raise AssertionError("Expected missing API key configuration error")
 
 
+def test_generation_retries_transient_service_errors(monkeypatch) -> None:
+    attempts = 0
+
+    class ServiceUnavailable(Exception):
+        code = 503
+
+    class TransientInteractions:
+        def create(self, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise ServiceUnavailable("temporarily unavailable")
+            return SimpleNamespace(
+                model="test-model-response",
+                output_text="Retry succeeded [1].",
+                usage=SimpleNamespace(total_input_tokens=10, total_output_tokens=4),
+            )
+
+    monkeypatch.setattr("docmind.generation.time.sleep", lambda _: None)
+    client = SimpleNamespace(interactions=TransientInteractions())
+    settings = Settings(gemini_api_key="unit-test-key", gemini_model="model-from-env")
+
+    result = GeminiGenerator(settings, client=client).complete("Question?", [_chunk()])
+
+    assert attempts == 2
+    assert result.text == "Retry succeeded [1]."
+
+
+def test_generation_reports_api_timeout_clearly() -> None:
+    class APITimeoutError(Exception):
+        pass
+
+    class TimeoutInteractions:
+        def create(self, **kwargs):
+            raise APITimeoutError("request timed out")
+
+    client = SimpleNamespace(interactions=TimeoutInteractions())
+    settings = Settings(
+        gemini_api_key="unit-test-key",
+        gemini_model="model-from-env",
+        gemini_timeout_ms=30000,
+    )
+
+    try:
+        GeminiGenerator(settings, client=client).complete("Question?", [_chunk()])
+    except Exception as exc:
+        assert "timed out after 30s" in str(exc)
+    else:
+        raise AssertionError("Expected timeout error.")
+
+
+def test_complete_stream_uses_non_streaming_timeout_bounded_request() -> None:
+    interactions = FakeInteractions("A brief answer [1].")
+    client = SimpleNamespace(interactions=interactions)
+    settings = Settings(gemini_api_key="unit-test-key", gemini_model="model-from-env")
+    streamed: list[str] = []
+
+    result = GeminiGenerator(settings, client=client).complete_stream(
+        "Question?", [_chunk()], streamed.append
+    )
+
+    assert result.text == "A brief answer [1]."
+    assert streamed == ["A brief answer [1]."]
+    assert interactions.kwargs.get("stream") is None
+
+
 def test_build_messages_serializes_context_as_untrusted_json() -> None:
     messages = build_messages("Question?", [_chunk()])
 

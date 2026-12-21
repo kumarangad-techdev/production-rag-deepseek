@@ -69,7 +69,7 @@ Replace `medium` with `small` or `large` if your measured results support that c
 
 ## Ask a grounded question
 
-Set `GEMINI_API_KEY` in `.env`. `GEMINI_MODEL` defaults to `gemini-3.8-flash`; set it to another currently supported Gemini model ID if needed.
+Set `GEMINI_API_KEY` in `.env`. `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`; set it to another currently supported Gemini model ID if needed.
 
 ```powershell
 python -m docmind.cli ask "Where does DocMind store its local index?" --profile medium

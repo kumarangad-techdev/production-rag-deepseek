@@ -27,12 +27,13 @@ class Settings:
     retrieval_top_k: int = 5
     retrieval_candidate_k: int = 20
     min_relevance_score: float | None = None
-    reranker_enabled: bool = True
+    reranker_enabled: bool = False
     reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     gemini_api_key: str | None = None
-    gemini_model: str = "gemini-3.8-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     gemini_temperature: float = 0.0
     gemini_max_output_tokens: int = 800
+    gemini_timeout_ms: int = 30000
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -56,15 +57,16 @@ class Settings:
                 if os.getenv("DOCMIND_MIN_RELEVANCE_SCORE", "").strip()
                 else None
             ),
-            reranker_enabled=os.getenv("DOCMIND_RERANKER_ENABLED", "true").strip().casefold()
+            reranker_enabled=os.getenv("DOCMIND_RERANKER_ENABLED", "false").strip().casefold()
             in {"1", "true", "yes", "on"},
             reranker_model=os.getenv(
                 "DOCMIND_RERANKER_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2"
             ).strip(),
             gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip() or None,
-            gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip(),
+            gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip(),
             gemini_temperature=float(os.getenv("GEMINI_TEMPERATURE", "0")),
             gemini_max_output_tokens=int(os.getenv("GEMINI_MAX_OUTPUT_TOKENS", "800")),
+            gemini_timeout_ms=int(os.getenv("GEMINI_TIMEOUT_MS", "30000")),
         )
         settings.validate()
         return settings
@@ -96,6 +98,8 @@ class Settings:
             raise ValueError("GEMINI_TEMPERATURE must be between 0 and 2.")
         if self.gemini_max_output_tokens < 1:
             raise ValueError("GEMINI_MAX_OUTPUT_TOKENS must be at least 1.")
+        if self.gemini_timeout_ms < 1000:
+            raise ValueError("GEMINI_TIMEOUT_MS must be at least 1000.")
 
     def validate_for_generation(self) -> None:
         if not self.gemini_api_key:

@@ -88,12 +88,18 @@ class RagService:
         profile_name: str = "default",
         top_k: int = 5,
         min_score: float | None = None,
+        on_status: Callable[[str], None] | None = None,
     ) -> None:
         self.retriever = retriever
         self.generator = generator
         self.profile_name = profile_name
         self.top_k = top_k
         self.min_score = min_score
+        self.on_status = on_status
+
+    def _status(self, message: str) -> None:
+        if self.on_status is not None:
+            self.on_status(message)
 
     def ask(
         self,
@@ -104,6 +110,7 @@ class RagService:
         if not question:
             raise ValueError("Question cannot be empty.")
         total_start = time.perf_counter()
+        self._status("Retrieval started: embedding query and searching Zilliz.")
         retrieval_start = total_start
         chunks = self.retriever.retrieve(
             question,
@@ -112,6 +119,7 @@ class RagService:
             min_score=self.min_score,
         )
         retrieval_ms = (time.perf_counter() - retrieval_start) * 1000
+        self._status(f"Retrieval complete: {len(chunks)} chunk(s) in {retrieval_ms:.0f} ms.")
         if not chunks:
             return RagResponse(
                 answer=ABSTENTION,
@@ -125,6 +133,7 @@ class RagService:
                 total_ms=(time.perf_counter() - total_start) * 1000,
             )
 
+        self._status("Gemini generation started.")
         generation_start = time.perf_counter()
         stream_complete = getattr(self.generator, "complete_stream", None)
         if on_text is not None and callable(stream_complete):
@@ -134,6 +143,7 @@ class RagService:
             if on_text is not None and generated.text:
                 on_text(generated.text)
         generation_ms = (time.perf_counter() - generation_start) * 1000
+        self._status(f"Gemini generation complete in {generation_ms:.0f} ms.")
         answer, sources = validate_citations(generated.text, chunks)
         return RagResponse(
             answer=answer,
