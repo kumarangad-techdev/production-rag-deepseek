@@ -91,6 +91,18 @@ The command reports per-question `faithfulness`, `response_relevancy`, `context_
 
 Open `main.py` and click **Run Python File**. It prompts for a question in the integrated terminal. Or choose **DocMind: Ask a question** under **Run and Debug** and press F5. Both use the project `.venv` and load settings from the root `.env` file.
 
+## Streamlit Community Cloud
+
+1. Push this repository to GitHub and open Streamlit Community Cloud.
+2. Create a new app with the repository, branch, and main file `app.py`.
+3. Open **App settings > Secrets** and add values from `.streamlit/secrets.toml.example`.
+4. Set at least `ZILLIZ_URI`, `ZILLIZ_TOKEN`, and `GEMINI_API_KEY`.
+5. Deploy. Use the **Ingest PDF** tab to upload/index a document, then use **Ask**.
+
+Do not commit `.streamlit/secrets.toml` or API credentials. Streamlit Community Cloud resources can be
+limited; BGE-M3 is a large CPU model and may require a paid/higher-memory instance or a smaller
+embedding model. The reranker is disabled by default.
+
 ## Tests
 
 The unit tests use fake vectors and an in-memory store; they do not download BGE-M3 or call an external API:
